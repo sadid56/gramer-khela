@@ -1,3 +1,4 @@
+import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { WeaponId } from '@shared/weapons';
@@ -49,13 +50,13 @@ export class ModelRegistry {
   ): Promise<THREE.Group | null> {
     if (this.cache.has(url)) {
       const cached = this.cache.get(url);
-      return cached ? cached.clone(true) : null;
+      return cached ? (clone(cached) as THREE.Group) : null;
     }
 
     const existing = this.inFlight.get(url);
     if (existing) {
       const resolved = await existing;
-      return resolved ? resolved.clone(true) : null;
+      return resolved ? (clone(resolved) as THREE.Group) : null;
     }
 
     const task = this.fetchAndNormalize(url, targetSize, alignGround);
@@ -63,7 +64,7 @@ export class ModelRegistry {
     const result = await task;
     this.inFlight.delete(url);
     this.cache.set(url, result);
-    return result ? result.clone(true) : null;
+    return result ? (clone(result) as THREE.Group) : null;
   }
 
   private async fetchAndNormalize(
@@ -81,14 +82,21 @@ export class ModelRegistry {
       const gltf = await this.loader.loadAsync(url);
       const root = new THREE.Group();
       const model = gltf.scene;
-
-      const box = new THREE.Box3().setFromObject(model);
+      root.animations = gltf.animations;
+      // Authored in camera space with reload pivots and muzzle offsets intact.
+      if (!alignGround && model.userData.viewModel) {
+        root.add(model);
+        return root;
+      }
+      const box = new THREE.Box3().setFromObject(model, true);
       const size = new THREE.Vector3();
       const center = new THREE.Vector3();
       box.getSize(size);
       box.getCenter(center);
 
-      const refDim = alignGround ? Math.max(size.y, 0.001) : Math.max(size.x, size.y, size.z, 0.001);
+      const refDim = alignGround
+        ? Math.max(size.y, 0.001)
+        : Math.max(size.x, size.y, size.z, 0.001);
       const scale = targetSize / refDim;
       model.scale.setScalar(scale);
 

@@ -1,3 +1,4 @@
+import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -10,6 +11,8 @@ export class PostProcessor {
   private camera: THREE.Camera;
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
+  private aa = new FXAAPass();
+  private output = new OutputPass();
   private enabled = true;
 
   constructor(
@@ -24,6 +27,7 @@ export class PostProcessor {
     this.camera = camera;
 
     this.composer = new EffectComposer(renderer);
+    this.composer.setPixelRatio(1);
     this.composer.addPass(new RenderPass(scene, camera));
 
     this.bloomPass = new UnrealBloomPass(
@@ -33,7 +37,9 @@ export class PostProcessor {
       0.74
     );
     this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new OutputPass());
+    this.composer.addPass(this.output);
+    this.composer.addPass(this.aa);
+    this.resize(width, height);
   }
 
   public isEnabled(): boolean {
@@ -50,15 +56,13 @@ export class PostProcessor {
   }
 
   public setBlackoutIntensity(blackout: boolean): void {
-    this.bloomPass.strength = blackout ? 0.62 : 0.42;
+    this.bloomPass.strength = blackout ? 0.42 : 0.16;
   }
 
-  public resize(width: number, height: number): void {
-    this.composer.setSize(width, height);
-    this.bloomPass.setSize(
-      Math.max(1, Math.floor(width / 2)),
-      Math.max(1, Math.floor(height / 2))
-    );
+  public resize(width: number, height: number, ratio = this.renderer.getPixelRatio()) {
+    // Size the composer in physical pixels once, including when quality changes.
+    this.composer.setSize(Math.floor(width * ratio), Math.floor(height * ratio));
+    this.bloomPass.setSize(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2)));
   }
 
   public render(overlayScene?: THREE.Scene, overlayCamera?: THREE.Camera): void {
@@ -83,6 +87,8 @@ export class PostProcessor {
   }
 
   public dispose(): void {
+    this.output.dispose();
+    this.aa.dispose();
     this.bloomPass.dispose();
     this.composer.dispose();
   }

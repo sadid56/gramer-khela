@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import RAPIER from '@dimforge/rapier3d-compat';
+import type RAPIER from '@dimforge/rapier3d-compat';
 import type { MapDefinition } from '@shared/maps/index';
 import type { Vec3 } from '@shared/protocol';
 
@@ -17,6 +17,7 @@ interface PhysicsGrenade {
 
 export class PhysicsWorld {
   private static rapierInitPromise: Promise<void> | null = null;
+  private static physics: typeof RAPIER;
   private static rapierReady = false;
 
   private scene: THREE.Scene;
@@ -50,9 +51,13 @@ export class PhysicsWorld {
     try {
       if (!PhysicsWorld.rapierReady) {
         if (!PhysicsWorld.rapierInitPromise) {
-          PhysicsWorld.rapierInitPromise = RAPIER.init().then(() => {
-            PhysicsWorld.rapierReady = true;
-          });
+          PhysicsWorld.rapierInitPromise = import('@dimforge/rapier3d-compat').then(
+            async ({ default: engine }) => {
+              await engine.init();
+              PhysicsWorld.physics = engine;
+              PhysicsWorld.rapierReady = true;
+            }
+          );
         }
         await PhysicsWorld.rapierInitPromise;
       }
@@ -76,9 +81,9 @@ export class PhysicsWorld {
 
     try {
       this.clearWorld();
-      this.world = new RAPIER.World({ x: 0, y: -18.5, z: 0 });
+      this.world = new PhysicsWorld.physics.World({ x: 0, y: -18.5, z: 0 });
 
-      const floorDesc = RAPIER.ColliderDesc.cuboid(map.halfSize, 0.5, map.halfSize)
+      const floorDesc = PhysicsWorld.physics.ColliderDesc.cuboid(map.halfSize, 0.5, map.halfSize)
         .setTranslation(0, -0.5, 0)
         .setRestitution(0.45);
       this.world.createCollider(floorDesc);
@@ -91,7 +96,7 @@ export class PhysicsWorld {
         const cy = (b.minY + b.maxY) / 2;
         const cz = (b.minZ + b.maxZ) / 2;
 
-        const col = RAPIER.ColliderDesc.cuboid(hx, hy, hz)
+        const col = PhysicsWorld.physics.ColliderDesc.cuboid(hx, hy, hz)
           .setTranslation(cx, cy, cz)
           .setRestitution(0.5);
         this.world.createCollider(col);
@@ -108,13 +113,13 @@ export class PhysicsWorld {
     if (!this.world || this.disposed || this.failed) return;
 
     try {
-      const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+      const bodyDesc = PhysicsWorld.physics.RigidBodyDesc.dynamic()
         .setTranslation(origin.x + dir.x * 0.7, origin.y + dir.y * 0.7, origin.z + dir.z * 0.7)
         .setLinvel(dir.x * 16, dir.y * 16 + 4.2, dir.z * 16)
         .setAngularDamping(0.6);
       const body = this.world.createRigidBody(bodyDesc);
 
-      const colDesc = RAPIER.ColliderDesc.ball(0.16)
+      const colDesc = PhysicsWorld.physics.ColliderDesc.ball(0.16)
         .setRestitution(0.68)
         .setFriction(0.4)
         .setDensity(1.5);
@@ -161,8 +166,9 @@ export class PhysicsWorld {
 
     try {
       const fixedDt = 1 / 60;
-      this.accumulator = Math.min(fixedDt * 2, this.accumulator + dt);
-      if (this.accumulator >= fixedDt) {
+      // Keep trajectories consistent at 30 and 60 FPS without an unbounded catch-up loop.
+      this.accumulator = Math.min(fixedDt * 3, this.accumulator + dt);
+      while (this.accumulator >= fixedDt) {
         this.accumulator -= fixedDt;
         this.world.timestep = fixedDt;
         this.world.step();
@@ -218,12 +224,12 @@ export class PhysicsWorld {
 
     for (const [x, y, z] of spots) {
       if (Math.abs(x) >= map.halfSize - 2 || Math.abs(z) >= map.halfSize - 2) continue;
-      const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+      const bodyDesc = PhysicsWorld.physics.RigidBodyDesc.dynamic()
         .setTranslation(x, y, z)
         .setLinearDamping(0.35)
         .setAngularDamping(0.4);
       const body = this.world.createRigidBody(bodyDesc);
-      const colDesc = RAPIER.ColliderDesc.cuboid(0.41, 0.41, 0.41)
+      const colDesc = PhysicsWorld.physics.ColliderDesc.cuboid(0.41, 0.41, 0.41)
         .setRestitution(0.3)
         .setFriction(0.65)
         .setDensity(1.2);

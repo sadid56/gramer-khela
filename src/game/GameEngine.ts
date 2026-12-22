@@ -1,3 +1,6 @@
+import { movementClip, type Gait } from './character/AnimationController';
+import { StepCadence } from './audio/FootstepSystem';
+import { QualityManager } from './graphics/QualityManager';
 import * as THREE from 'three';
 import { ArenaPhysics } from '@shared/physics';
 import {
@@ -42,7 +45,7 @@ export interface HudSnapshot {
   role: PlayerRole;
   pointerLocked: boolean;
   bloomEnabled: boolean;
-  highQuality: boolean;
+  quality: string;
   muted: boolean;
   cloaked: boolean;
   cloakAlpha: number;
@@ -88,6 +91,10 @@ interface RemotePlayerState {
   currentPos: THREE.Vector3;
   targetYaw: number;
   currentYaw: number;
+  reloading: boolean;
+  steps: StepCadence;
+  gait: Gait;
+  grounded: boolean;
   speed: number;
   cloakAlpha: number;
   frozen: boolean;
@@ -122,11 +129,11 @@ export class GameEngine {
   private postProcessor: PostProcessor;
   private physicsWorld: PhysicsWorld;
   private lastGrenadeAt = 0;
-  private stepAccum = 0;
+  private localSteps = new StepCadence();
   private headBobPhase = 0;
   private landDip = 0;
   private wasLocalGrounded = true;
-  private highQuality = true;
+  private quality: QualityManager;
   private hitMarkerUntil = 0;
   private eliminatedBy: { killerName: string; weaponName: string; respawnAt: number } | null = null;
 
@@ -134,6 +141,12 @@ export class GameEngine {
   private hudTimerId: number | null = null;
   private lastFrameTime = 0;
   private elapsed = 0;
+  private previewAngle = 0.61;
+  private previewPaused = false;
+
+  public setPreviewPaused(paused: boolean) {
+    this.previewPaused = paused;
+  }
   private lastInputSendAt = 0;
   private inputSeq = 0;
 
@@ -206,10 +219,16 @@ export class GameEngine {
       antialias: false,
       powerPreference: 'high-performance',
     });
-    this.highQuality = !this.isTouchDevice;
-    this.renderer.shadowMap.enabled = this.highQuality;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.highQuality ? 1.35 : 1.0));
+    this.quality = new QualityManager(this.isTouchDevice);
+    this.renderer.shadowMap.enabled = this.quality.shadows;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.setPixelRatio(
+      this.quality.pixelRatio(
+        container.clientWidth,
+        container.clientHeight,
+        window.devicePixelRatio
+      )
+    );
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
@@ -221,21 +240,19 @@ export class GameEngine {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
       76,
-      (container.clientWidth || window.innerWidth) /
-        (container.clientHeight || window.innerHeight),
+      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.05,
       140
     );
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    this.arena = new ArenaBuilder(this.scene, 'sector_09');
-    this.arena.setHighQuality(this.highQuality);
+    this.arena = new ArenaBuilder(this.scene, 'sector_09', this.isTouchDevice);
+    this.arena.setHighQuality(this.quality.shadows, this.quality.shadowSize, this.quality.density);
     this.vfx = new VfxManager(this.scene);
     this.sfx = new SoundFx();
     this.weaponView = new WeaponViewModel(
-      (container.clientWidth || window.innerWidth) /
-        (container.clientHeight || window.innerHeight),
+      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       this.sfx
     );
     this.postProcessor = new PostProcessor(
@@ -245,6 +262,7 @@ export class GameEngine {
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
     );
+    this.postProcessor.setEnabled(!this.isTouchDevice);
     this.physicsWorld = new PhysicsWorld(this.scene, (boomPos) => {
       this.vfx.spawnPulseScan(boomPos, 10);
       this.vfx.spawnBurst(boomPos, 0xff5a1f, 28, 9.5);
@@ -316,11 +334,15 @@ export class GameEngine {
   }
 
   public toggleQuality(): void {
-    this.highQuality = !this.highQuality;
-    this.renderer.shadowMap.enabled = this.highQuality;
+    this.quality.cycle();
+    this.applyQuality();
+  }
+
+  private applyQuality() {
+    this.renderer.shadowMap.enabled = this.quality.shadows;
     this.renderer.shadowMap.needsUpdate = true;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.highQuality ? 1.35 : 1.0));
-    this.arena.setHighQuality(this.highQuality);
+    this.onResize();
+    this.arena.setHighQuality(this.quality.shadows, this.quality.shadowSize, this.quality.density);
     this.hudDirty = true;
   }
 
@@ -440,9 +462,17 @@ export class GameEngine {
 
     const frame = (now: number) => {
       this.rafId = requestAnimationFrame(frame);
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
+      const delta = (now - this.lastFrameTime) / 1000;
+      const phase = this.latestState?.phase ?? 'lobby';
+      if (document.hidden) {
+        this.lastFrameTime = now;
+        return;
+      }
+      if ((phase === 'lobby' || phase === 'round_end') && delta < 0.032) return;
+      const dt = Math.min(0.05, Math.max(0.001, delta));
       this.lastFrameTime = now;
       this.elapsed += dt;
+      if (this.quality.sample(delta, phase === 'playing')) this.applyQuality();
 
       try {
         this.update(dt, now);
@@ -450,6 +480,8 @@ export class GameEngine {
         console.error('[GameEngine] update error:', err);
       }
       if (this.weaponView.isVisible()) {
+        this.weaponView.overlayScene.environment = this.scene.environment;
+        this.weaponView.overlayScene.environmentIntensity = 0.6;
         this.postProcessor.render(this.weaponView.overlayScene, this.weaponView.overlayCamera);
       } else {
         this.postProcessor.render();
@@ -469,16 +501,14 @@ export class GameEngine {
     const phase = this.latestState?.phase ?? 'lobby';
     const blackout = this.latestState?.blackout ?? false;
     const blindfolded =
-      phase === 'playing' &&
-      this.latestState?.mode === 'kana_machi' &&
-      this.localRole === 'seeker';
+      phase === 'playing' && this.latestState?.mode === 'kana_machi' && this.localRole === 'seeker';
 
     this.arena.update(dt, blackout, blindfolded, this.elapsed);
     this.postProcessor.setBlackoutIntensity(blackout);
     this.physicsWorld.update(dt);
     this.vfx.update(dt);
     this.updateRemotePlayers(dt, nowMs);
-    this.updateDecoys(nowMs);
+    this.updateDecoys(dt, nowMs);
 
     const showGun =
       phase === 'playing' &&
@@ -521,13 +551,11 @@ export class GameEngine {
     }
 
     if (!this.latestState || phase === 'lobby' || phase === 'round_end') {
-      const angle = this.elapsed * 0.16;
+      // Keep the view continuous when the player pauses or leaves the lobby.
+      if (!this.previewPaused) this.previewAngle += dt * 0.024;
+      const angle = this.previewAngle;
       const radius = 21;
-      this.camera.position.set(
-        Math.cos(angle) * radius,
-        8.2 + Math.sin(this.elapsed * 0.4) * 0.7,
-        Math.sin(angle) * radius
-      );
+      this.camera.position.set(Math.cos(angle) * radius, 8.2, Math.sin(angle) * radius);
       this.camera.lookAt(0, 1.5, 0);
       return;
     }
@@ -545,6 +573,7 @@ export class GameEngine {
         this.latestState.mode !== 'overload' &&
         this.latestState.mode !== 'shooter');
 
+    const previous = this.localPos;
     const prevVy = this.localVy;
     this.updateLocalPhysics(dt, nowMs, lockedInPlace);
 
@@ -556,7 +585,8 @@ export class GameEngine {
     this.wasLocalGrounded = this.localGrounded;
     this.landDip += (0 - this.landDip) * Math.min(1, dt * 12);
 
-    const horizSpd = Math.hypot(this.localVx, this.localVz);
+    const travel = Math.hypot(this.localPos.x - previous.x, this.localPos.z - previous.z);
+    const horizSpd = travel / dt;
     let headBobY = 0;
     let headRoll = 0;
     if (this.localGrounded && !lockedInPlace && horizSpd > 0.8 && !adsNow) {
@@ -576,16 +606,10 @@ export class GameEngine {
     this.camera.rotation.z = headRoll;
 
     this.sfx.updateListener(this.localPos, this.localYaw);
-    if (this.localGrounded && !lockedInPlace) {
-      const spd = Math.hypot(this.localVx, this.localVz);
-      if (spd > 1.2) {
-        this.stepAccum += spd * dt;
-        const stride = spd > 7.5 ? 2.5 : 2.1;
-        if (this.stepAccum >= stride) {
-          this.stepAccum = 0;
-          this.sfx.playFootstep(this.arena.getMap().theme.floorStyle === 'grass', spd > 7.5);
-        }
-      }
+    const walking =
+      this.localGrounded && !lockedInPlace && horizSpd > 1.2 && nowMs >= this.localDashUntil;
+    if (this.localSteps.advance(travel, horizSpd > 7.5, nowMs, walking)) {
+      this.sfx.playFootstep(this.arena.getMap().id, this.localPos, horizSpd > 7.5);
     }
 
     if (nowMs - this.lastInputSendAt >= GAME_CONFIG.TICK_MS) {
@@ -601,8 +625,7 @@ export class GameEngine {
         this.keys.has('ArrowLeft') ||
         this.keys.has('ArrowRight');
       const sprinting =
-        moving &&
-        (this.virtualSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
+        moving && (this.virtualSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
 
       this.net.send({
         type: 'input',
@@ -658,9 +681,7 @@ export class GameEngine {
         this.virtualSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
       let maxSpeed = sprinting ? GAME_CONFIG.SPRINT_SPEED : GAME_CONFIG.WALK_SPEED;
       if (this.localRole === 'seeker') {
-        maxSpeed *= blackout
-          ? GAME_CONFIG.BLACKOUT_SEEKER_BONUS
-          : GAME_CONFIG.SEEKER_SPEED_BONUS;
+        maxSpeed *= blackout ? GAME_CONFIG.BLACKOUT_SEEKER_BONUS : GAME_CONFIG.SEEKER_SPEED_BONUS;
       } else if (this.localHasBomb) {
         maxSpeed *= GAME_CONFIG.BOMB_CARRIER_BONUS;
       }
@@ -727,16 +748,28 @@ export class GameEngine {
 
   private getAliveSpectatorTargets(): PlayerSnapshot[] {
     if (!this.latestState) return [];
-    return this.latestState.players.filter(
-      (p) => p.id !== this.playerId && p.role !== 'spectator'
-    );
+    return this.latestState.players.filter((p) => p.id !== this.playerId && p.role !== 'spectator');
   }
 
   private updateRemotePlayers(dt: number, nowMs: number): void {
     const interp = Math.min(1, dt * 14);
     for (const [id, rp] of this.remotePlayers.entries()) {
       rp.avatar.group.visible = !rp.respawning;
+      const beforeX = rp.currentPos.x,
+        beforeZ = rp.currentPos.z;
       rp.currentPos.lerp(rp.targetPos, interp);
+      const travel = Math.hypot(rp.currentPos.x - beforeX, rp.currentPos.z - beforeZ);
+      const walking =
+        this.latestState?.phase === 'playing' &&
+        rp.grounded &&
+        !rp.frozen &&
+        !rp.respawning &&
+        rp.speed > 1.2 &&
+        rp.speed < 16 &&
+        rp.cloakAlpha > 0.5;
+      if (rp.steps.advance(travel, rp.speed > 7.5, nowMs, walking)) {
+        this.sfx.playFootstep(this.arena.getMap().id, rp.currentPos, rp.speed > 7.5, true);
+      }
       rp.currentYaw = lerpAngle(rp.currentYaw, rp.targetYaw, interp);
 
       rp.avatar.group.position.copy(rp.currentPos);
@@ -755,12 +788,14 @@ export class GameEngine {
         revealIntensity,
         rp.frozen,
         rp.hasBomb,
-        this.elapsed
+        this.elapsed,
+        rp.grounded,
+        rp.gait
       );
     }
   }
 
-  private updateDecoys(nowMs: number): void {
+  private updateDecoys(dt: number, nowMs: number): void {
     for (const [id, dec] of this.decoys.entries()) {
       const total = Math.max(1, dec.expiresAt - dec.createdAt);
       const remaining = Math.max(0, dec.expiresAt - nowMs);
@@ -770,7 +805,7 @@ export class GameEngine {
         this.decoys.delete(id);
         continue;
       }
-      dec.avatar.updateDecoyFlicker(this.elapsed, remaining / total);
+      dec.avatar.updateDecoyFlicker(dt, this.elapsed, remaining / total);
     }
   }
 
@@ -832,6 +867,7 @@ export class GameEngine {
         }
         break;
       case 'tag_fx':
+        if (msg.kind !== 'explode') this.remotePlayers.get(msg.actorId)?.avatar.gesture('Interact');
         if (msg.kind === 'freeze') {
           this.vfx.spawnBurst(msg.origin, 0x5be3ff, 20, 6.5);
           this.sfx.playFreeze(msg.origin);
@@ -857,7 +893,8 @@ export class GameEngine {
               y: msg.from.y - 0.16,
               z: msg.from.z,
             };
-        const bulletSpeed = msg.weaponId === 'sniper' ? 210 : msg.weaponId === 'shotgun' ? 115 : 145;
+        const bulletSpeed =
+          msg.weaponId === 'sniper' ? 210 : msg.weaponId === 'shotgun' ? 115 : 145;
         let anyHit = false;
         for (const h of msg.hits) {
           this.vfx.spawnBulletTracer(
@@ -882,6 +919,7 @@ export class GameEngine {
             this.hudDirty = true;
           }
         } else {
+          this.remotePlayers.get(msg.shooterId)?.avatar.gesture('2H_Ranged_Shoot');
           this.sfx.playShoot(msg.weaponId, msg.from);
           if (msg.killed && msg.killedId === this.playerId) {
             this.eliminatedBy = {
@@ -962,6 +1000,7 @@ export class GameEngine {
           (state.phase === 'countdown' && prevPhase !== 'countdown') ||
           (state.phase === 'playing' && prevPhase === 'lobby');
         if (enteredRound || roleChanged || respawnFinished || distErr > 4.2) {
+          this.localSteps.reset();
           this.localPos = { ...p.pos };
           this.localVx = 0;
           this.localVy = 0;
@@ -998,6 +1037,10 @@ export class GameEngine {
           currentPos: new THREE.Vector3(p.pos.x, p.pos.y, p.pos.z),
           targetYaw: p.yaw,
           currentYaw: p.yaw,
+          reloading: p.reloading,
+          steps: new StepCadence(),
+          gait: movementClip(p.vx, p.vz, p.yaw),
+          grounded: p.grounded,
           speed: 0,
           cloakAlpha: p.cloakAlpha,
           frozen: p.frozen,
@@ -1009,8 +1052,17 @@ export class GameEngine {
         this.remotePlayers.set(p.id, rp);
       } else {
         rp.targetPos.set(p.pos.x, p.pos.y, p.pos.z);
+        if (rp.respawning !== p.respawning || rp.currentPos.distanceToSquared(rp.targetPos) > 25) {
+          rp.steps.reset();
+          rp.currentPos.copy(rp.targetPos);
+          rp.currentYaw = p.yaw;
+        }
         rp.targetYaw = p.yaw;
+        if (p.reloading && !rp.reloading) rp.avatar.gesture('2H_Ranged_Reload');
+        rp.reloading = p.reloading;
+        rp.grounded = p.grounded;
         rp.speed = Math.hypot(p.vx, p.vz);
+        rp.gait = movementClip(p.vx, p.vz, p.yaw);
         rp.cloakAlpha = p.cloakAlpha;
         rp.frozen = p.frozen;
         rp.hasBomb = p.hasBomb;
@@ -1080,12 +1132,12 @@ export class GameEngine {
     let dirX = -sinY;
     let dirZ = -cosY;
 
-      let fwd = this.virtualMoveY;
-      let str = this.virtualMoveX;
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwd -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) str += 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) str -= 1;
+    let fwd = this.virtualMoveY;
+    let str = this.virtualMoveX;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwd -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) str += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) str -= 1;
     if (fwd !== 0 || str !== 0) {
       dirX = -sinY * fwd + cosY * str;
       dirZ = -cosY * fwd - sinY * str;
@@ -1122,7 +1174,11 @@ export class GameEngine {
       this.toggleBloom();
     } else if (e.code === 'KeyM') {
       this.toggleMute();
-    } else if (e.code === 'KeyG' && this.latestState?.phase === 'playing' && this.localRole !== 'spectator') {
+    } else if (
+      e.code === 'KeyG' &&
+      this.latestState?.phase === 'playing' &&
+      this.localRole !== 'spectator'
+    ) {
       this.throwPhysicsGrenade();
     } else if (this.localRole === 'spectator' && e.code === 'ArrowRight') {
       this.spectatorIndex += 1;
@@ -1236,8 +1292,11 @@ export class GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.weaponView.resize(w / h);
-    this.renderer.setSize(w, h);
-    this.postProcessor.resize(w, h);
+    const ratio = this.quality.pixelRatio(w, h, window.devicePixelRatio);
+    this.renderer.setDrawingBufferSize(w, h, ratio);
+    this.renderer.domElement.style.width = w + 'px';
+    this.renderer.domElement.style.height = h + 'px';
+    this.postProcessor.resize(w, h, ratio);
   }
 
   private buildHudSnapshot(): HudSnapshot {
@@ -1248,8 +1307,7 @@ export class GameEngine {
 
     const hidersAlive =
       state?.players.filter((p) => p.role === 'hider' && !p.caught && !p.frozen).length ?? 0;
-    const hidersTotal =
-      state?.players.filter((p) => p.role !== 'seeker').length ?? 0;
+    const hidersTotal = state?.players.filter((p) => p.role !== 'seeker').length ?? 0;
 
     let targetInActionRange = false;
     if (state?.phase === 'playing') {
@@ -1260,7 +1318,12 @@ export class GameEngine {
           p.pos.y - this.localPos.y,
           p.pos.z - this.localPos.z
         );
-        if (this.localRole === 'seeker' && p.role === 'hider' && !p.frozen && d <= GAME_CONFIG.TAG_RANGE) {
+        if (
+          this.localRole === 'seeker' &&
+          p.role === 'hider' &&
+          !p.frozen &&
+          d <= GAME_CONFIG.TAG_RANGE
+        ) {
           targetInActionRange = true;
           break;
         }
@@ -1268,7 +1331,13 @@ export class GameEngine {
           targetInActionRange = true;
           break;
         }
-        if (mode === 'borof_pani' && this.localRole === 'hider' && !this.localFrozen && p.frozen && d <= GAME_CONFIG.RESCUE_RANGE) {
+        if (
+          mode === 'borof_pani' &&
+          this.localRole === 'hider' &&
+          !this.localFrozen &&
+          p.frozen &&
+          d <= GAME_CONFIG.RESCUE_RANGE
+        ) {
           targetInActionRange = true;
           break;
         }
@@ -1302,7 +1371,7 @@ export class GameEngine {
       role: this.localRole,
       pointerLocked: this.pointerLocked,
       bloomEnabled: this.postProcessor.isEnabled(),
-      highQuality: this.highQuality,
+      quality: this.quality.name,
       muted: this.sfx.isMuted(),
       cloaked: me?.cloaked ?? false,
       cloakAlpha: me?.cloakAlpha ?? 1,

@@ -25,7 +25,7 @@ const INITIAL_HUD: HudSnapshot = {
   role: 'hider',
   pointerLocked: false,
   bloomEnabled: true,
-  highQuality: true,
+  quality: 'AUTO',
   muted: false,
   cloaked: false,
   cloakAlpha: 1,
@@ -66,6 +66,26 @@ export function App() {
   const engineRef = useRef<GameEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [paused, setPaused] = useState(() => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    try {
+      return reduced || localStorage.getItem('gramer.previewPaused') === 'true';
+    } catch {
+      return reduced;
+    }
+  });
+  const previewPaused = useRef(paused);
+  const togglePreview = () => {
+    const next = !previewPaused.current;
+    previewPaused.current = next;
+    engineRef.current?.setPreviewPaused(next);
+    setPaused(next);
+    try {
+      localStorage.setItem('gramer.previewPaused', String(next));
+    } catch {
+      // Private browsing can limit storage. The current session still works.
+    }
+  };
   const [rotateDismissed, setRotateDismissed] = useState(false);
   const [isPortrait, setIsPortrait] = useState(
     () => typeof window !== 'undefined' && window.innerHeight > window.innerWidth
@@ -106,20 +126,24 @@ export function App() {
     const el = mountRef.current;
     if (!el) return;
 
-    const engine = new GameEngine(el, (snapshot) => {
-      setHud(snapshot);
+    // Only initialize WebGL and the socket if this mount survives to the next frame.
+    const start = requestAnimationFrame(() => {
+      engineRef.current = new GameEngine(el, (snapshot) => {
+        if (snapshot.phase !== 'playing') setMobileMenuOpen(false);
+        setHud(snapshot);
+      });
+      engineRef.current.setPreviewPaused(previewPaused.current);
     });
-    engineRef.current = engine;
 
     return () => {
-      engine.dispose();
+      cancelAnimationFrame(start);
+      engineRef.current?.dispose();
       engineRef.current = null;
     };
   }, []);
 
   const showLobby = !hud.roomCode || hud.phase === 'lobby';
-  const showHud =
-    hud.roomCode !== null && (hud.phase === 'countdown' || hud.phase === 'playing');
+  const showHud = hud.roomCode !== null && (hud.phase === 'countdown' || hud.phase === 'playing');
   const showScoreboard =
     hud.roomCode !== null && hud.phase === 'round_end' && hud.roundEnd !== null;
 
@@ -138,6 +162,8 @@ export function App() {
 
       {showLobby && (
         <LobbyOverlay
+          paused={paused}
+          onTogglePreview={togglePreview}
           hud={hud}
           onCreateRoom={(name) => engineRef.current?.createRoom(name)}
           onJoinRoom={(code, name) => engineRef.current?.joinRoom(code, name)}
@@ -183,7 +209,11 @@ export function App() {
               onReload={() => engineRef.current?.triggerReload()}
               onGrenade={() => engineRef.current?.triggerGrenade()}
               onSwitchWeapon={(w) => engineRef.current?.switchWeapon(w)}
-              onOpenMenu={() => setMobileMenuOpen(true)}
+              onOpenMenu={() => {
+                engineRef.current?.setVirtualMove(0, 0, false);
+                engineRef.current?.setPrimaryHeld(false);
+                setMobileMenuOpen(true);
+              }}
               onRequestFullscreen={requestMobileFullscreen}
             />
           )}
@@ -200,10 +230,7 @@ export function App() {
                 <button className="cs-btn cs-btn-primary" onClick={requestMobileFullscreen}>
                   <Maximize2 size={14} /> Fullscreen Landscape
                 </button>
-                <button
-                  className="cs-btn cs-btn-ghost"
-                  onClick={() => setRotateDismissed(true)}
-                >
+                <button className="cs-btn cs-btn-ghost" onClick={() => setRotateDismissed(true)}>
                   Continue
                 </button>
               </div>

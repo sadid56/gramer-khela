@@ -66,11 +66,11 @@ export class VfxManager {
   private cylinderGeo = new THREE.CylinderGeometry(1, 1, 2.4, 32, 1, true);
   private rippleGeo = new THREE.RingGeometry(0.72, 1.0, 20);
   private particleGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
-  private bulletCoreGeo = new THREE.CylinderGeometry(0.018, 0.014, 0.72, 5);
-  private bulletGlowGeo = new THREE.CylinderGeometry(0.042, 0.02, 1.15, 5);
+  private bulletCoreGeo = new THREE.CylinderGeometry(0.012, 0.001, 1, 8);
+  private bulletGlowGeo = new THREE.CylinderGeometry(0.035, 0.002, 1, 8, 1, true);
   private impactGeo = new THREE.SphereGeometry(0.075, 5, 5);
 
-  private bulletCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff3d6 });
+  private bulletCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff6d4, toneMapped: false });
   private impactMat = new THREE.MeshBasicMaterial({
     color: 0xff7b24,
     transparent: true,
@@ -81,8 +81,8 @@ export class VfxManager {
   private sharedColorMats = new Map<number, THREE.MeshBasicMaterial>();
 
   constructor(scene: THREE.Scene) {
-    this.bulletCoreGeo.rotateX(Math.PI / 2);
-    this.bulletGlowGeo.rotateX(Math.PI / 2);
+    this.bulletCoreGeo.rotateX(Math.PI / 2).translate(0, 0, -0.5);
+    this.bulletGlowGeo.rotateX(Math.PI / 2).translate(0, 0, -0.5);
     scene.add(this.group);
   }
 
@@ -177,8 +177,21 @@ export class VfxManager {
 
     const bulletGroup = new THREE.Group();
     const core = new THREE.Mesh(this.bulletCoreGeo, this.bulletCoreMat);
-    const glow = new THREE.Mesh(this.bulletGlowGeo, this.getColorMat(colorHex));
-    glow.position.z = -0.18;
+    const hue = colorHex ^ 0x1000000;
+    let halo = this.sharedColorMats.get(hue);
+    if (!halo) {
+      halo = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.26,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      this.sharedColorMats.set(hue, halo);
+    }
+    const glow = new THREE.Mesh(this.bulletGlowGeo, halo);
+    bulletGroup.scale.z = 0.001;
     bulletGroup.add(core, glow);
 
     bulletGroup.position.set(from.x, from.y, from.z);
@@ -198,7 +211,7 @@ export class VfxManager {
       dirZ: dz / totalDist,
       totalDist,
       traveled: 0,
-      speed,
+      speed: Math.min(speed, totalDist / 0.065),
       hitPlayer,
     });
   }
@@ -235,7 +248,8 @@ export class VfxManager {
 
     for (let i = 0; i < sparkCount; i++) {
       const mesh = new THREE.Mesh(this.particleGeo, mat);
-      mesh.scale.setScalar(0.55);
+      mesh.userData.spark = true;
+      mesh.scale.set(0.1, 0.1, 1);
       mesh.position.set(x, y, z);
       this.group.add(mesh);
       this.particles.push({
@@ -256,7 +270,7 @@ export class VfxManager {
       const mesh = new THREE.Mesh(this.impactGeo, this.impactMat);
       mesh.position.set(x, y, z);
       this.group.add(mesh);
-      this.impactMarks.push({ mesh, age: 0, duration: 1.4 });
+      this.impactMarks.push({ mesh, age: 0, duration: 0.115 });
     }
   }
 
@@ -308,18 +322,31 @@ export class VfxManager {
       pt.mesh.position.y += pt.velY * dt;
       pt.mesh.position.z += pt.velZ * dt;
       const s = Math.max(0.05, 1 - t);
-      pt.mesh.scale.setScalar(s);
+      if (pt.mesh.userData.spark) {
+        const pos = pt.mesh.position;
+        pt.mesh.lookAt(pos.x + pt.velX, pos.y + pt.velY, pos.z + pt.velZ);
+        pt.mesh.scale.set(0.12 * s, 0.12 * s, 1.25 * s);
+      } else pt.mesh.scale.setScalar(s);
     }
 
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
-      b.traveled += b.speed * dt;
+
       if (b.traveled >= b.totalDist) {
-        this.spawnImpactMark(b.endX, b.endY, b.endZ, b.hitPlayer);
         this.group.remove(b.group);
         this.bullets.splice(i, 1);
         continue;
       }
+      // Keep the final streak visible through one render, even on slower phones.
+      b.traveled = Math.min(b.totalDist, b.traveled + b.speed * dt);
+      b.group.scale.z = Math.min(b.traveled, b.speed * 0.037);
+      if (b.traveled >= b.totalDist)
+        this.spawnImpactMark(
+          b.endX - b.dirX * 0.025,
+          b.endY - b.dirY * 0.025,
+          b.endZ - b.dirZ * 0.025,
+          b.hitPlayer
+        );
       b.group.position.set(
         b.startX + b.dirX * b.traveled,
         b.startY + b.dirY * b.traveled,

@@ -1,3 +1,4 @@
+import { AnimationController, type Gait } from './character/AnimationController';
 import * as THREE from 'three';
 import type { PlayerRole } from '@shared/protocol';
 import type { WeaponId } from '@shared/weapons';
@@ -18,6 +19,7 @@ export class PlayerAvatar {
   private leftLeg: THREE.Mesh;
   private rightLeg: THREE.Mesh;
   private proceduralBody = new THREE.Group();
+  private controller?: AnimationController;
   private customCharacter: THREE.Group | null = null;
   private disposed = false;
   private weaponMount = new THREE.Group();
@@ -74,16 +76,15 @@ export class PlayerAvatar {
 
     this.group.add(this.proceduralBody);
 
-    if (!isDecoy) {
-      void ModelRegistry.getInstance()
-        .loadCharacterModel()
-        .then((glb) => {
-          if (!glb || this.disposed) return;
-          this.proceduralBody.visible = false;
-          this.customCharacter = glb;
-          this.group.add(glb);
-        });
-    }
+    void ModelRegistry.getInstance()
+      .loadCharacterModel()
+      .then((glb) => {
+        if (!glb || this.disposed) return;
+        this.proceduralBody.visible = false;
+        this.customCharacter = glb;
+        this.controller = new AnimationController(glb);
+        this.group.add(glb);
+      });
 
     this.revealMat = new THREE.MeshBasicMaterial({
       color: 0xff5a1f,
@@ -92,10 +93,7 @@ export class PlayerAvatar {
       opacity: 0,
       depthTest: false,
     });
-    this.revealShell = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.42, 0.96, 4, 8),
-      this.revealMat
-    );
+    this.revealShell = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.96, 4, 8), this.revealMat);
     this.revealShell.position.set(0, 0.92, 0);
     this.revealShell.renderOrder = 999;
     this.revealShell.visible = false;
@@ -119,10 +117,7 @@ export class PlayerAvatar {
       opacity: 0.42,
       depthWrite: false,
     });
-    this.statusShell = new THREE.Mesh(
-      new THREE.BoxGeometry(0.9, 1.9, 0.9),
-      this.statusMat
-    );
+    this.statusShell = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.9, 0.9), this.statusMat);
     this.statusShell.position.set(0, 0.95, 0);
     this.statusShell.visible = false;
     this.group.add(this.statusShell);
@@ -172,6 +167,10 @@ export class PlayerAvatar {
     }
   }
 
+  public gesture(name: 'Interact' | '2H_Ranged_Shoot' | '2H_Ranged_Reload') {
+    this.controller?.trigger(name);
+  }
+
   public updateVisuals(
     dt: number,
     speed: number,
@@ -179,7 +178,9 @@ export class PlayerAvatar {
     revealIntensity: number,
     frozen: boolean,
     hasBomb: boolean,
-    elapsed: number
+    elapsed: number,
+    grounded: boolean,
+    gait: Gait
   ): void {
     if (!frozen && speed > 0.3) {
       this.walkPhase += dt * Math.min(14, speed * 1.6);
@@ -192,6 +193,16 @@ export class PlayerAvatar {
     }
 
     const alpha = Math.max(0.08, Math.min(1, cloakAlpha));
+    this.controller?.update(
+      dt,
+      speed,
+      grounded,
+      frozen,
+      alpha,
+      this.currentRole === 'seeker',
+      !!this.heldWeaponId,
+      gait
+    );
     this.bodyMat.opacity = alpha;
     this.accentMat.opacity = alpha * 0.9;
     this.visorMat.opacity = Math.max(0.14, alpha);
@@ -224,9 +235,10 @@ export class PlayerAvatar {
     }
   }
 
-  public updateDecoyFlicker(elapsed: number, remainingFrac: number): void {
+  public updateDecoyFlicker(dt: number, elapsed: number, remainingFrac: number): void {
     const flicker = 0.45 + 0.2 * Math.sin(elapsed * 24);
     const fade = Math.min(1, remainingFrac * 2.5);
+    this.controller?.update(dt, 0, true, false, flicker * fade, false, false);
     this.bodyMat.opacity = flicker * fade;
     this.accentMat.opacity = 0.85 * fade;
     this.visorMat.opacity = 0.95 * fade;
@@ -235,13 +247,18 @@ export class PlayerAvatar {
 
   public dispose(): void {
     this.disposed = true;
-    this.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) obj.geometry.dispose();
-    });
+    this.controller?.dispose();
+    this.setWeapon(null);
     if (this.customCharacter) {
+      this.customCharacter.traverse((obj) => {
+        if (obj instanceof THREE.SkinnedMesh) obj.skeleton.dispose();
+      });
       this.group.remove(this.customCharacter);
       this.customCharacter = null;
     }
+    this.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+    });
     this.bodyMat.dispose();
     this.accentMat.dispose();
     this.visorMat.dispose();

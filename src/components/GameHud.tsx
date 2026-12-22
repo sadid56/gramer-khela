@@ -207,16 +207,13 @@ export function GameHud({
       )}
 
       {hud.phase === 'playing' &&
-        hud.role !== 'spectator' &&
+        (isTouch || hud.role !== 'spectator') &&
         ((!isTouch && !hud.pointerLocked) || (isTouch && mobileMenuOpen)) &&
         !hud.respawning && (
           <div className="cs-center-modal">
-            <div className="cs-kicker">Match Paused</div>
-            <div style={{ fontSize: 20, fontWeight: 900, margin: '6px 0 4px' }}>
-              {isTouch ? 'GAME MENU' : 'CURSOR UNLOCKED'}
-            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>Game menu</div>
             <div className="text-muted" style={{ fontSize: 12 }}>
-              {isTouch ? 'Touch controls active' : 'ESC to pause · B for Bloom · RMB to Zoom'}
+              {isTouch ? 'Match still in progress' : 'B for bloom · Right click to zoom'}
             </div>
             <div className="cs-actions" style={{ marginTop: 16, flexWrap: 'wrap' }}>
               <button
@@ -226,14 +223,14 @@ export function GameHud({
                 <Play size={14} /> Resume
               </button>
               <button className="cs-btn cs-btn-secondary" onClick={onToggleQuality}>
-                <Sun size={14} /> {hud.highQuality ? 'GFX: HIGH' : 'GFX: LOW'}
+                <Sun size={14} /> GFX: {hud.quality}
               </button>
               <button className="cs-btn cs-btn-secondary" onClick={onToggleBloom}>
                 <Sparkles size={14} /> Bloom: {hud.bloomEnabled ? 'ON' : 'OFF'}
               </button>
               <button className="cs-btn cs-btn-secondary" onClick={onToggleMute}>
                 {hud.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                <span>{hud.muted ? 'MUTED' : 'AUDIO'}</span>
+                <span>{hud.muted ? 'Audio off' : 'Audio on'}</span>
               </button>
               {isHost && (
                 <button

@@ -1,3 +1,6 @@
+import { Acoustics } from './audio/Acoustics';
+import { FootstepSystem, samples, surfaceAt, obstructed } from './audio/FootstepSystem';
+import { getMap } from '@shared/maps/index';
 import type { MapId, Vec3 } from '@shared/protocol';
 import type { WeaponId } from '@shared/weapons';
 
@@ -12,6 +15,11 @@ export class SoundFx {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private acoustics?: Acoustics;
+  private gust?: OscillatorNode;
+  private stepBus?: GainNode;
+  private footsteps = new FootstepSystem();
+  private listenerPos: Vec3 = { x: 0, y: 0, z: 0 };
   private muted = false;
   private ambientMap: MapId | null = null;
   private ambientSource: AudioBufferSourceNode | null = null;
@@ -29,7 +37,17 @@ export class SoundFx {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : 0.9;
-      this.masterGain.connect(this.ctx.destination);
+      const compressor = this.ctx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.ratio.value = 5;
+      this.masterGain.connect(compressor).connect(this.ctx.destination);
+      this.stepBus = this.ctx.createGain();
+      this.stepBus.gain.value = this.masterGain.gain.value;
+      this.stepBus.connect(compressor);
+      this.acoustics = new Acoustics(this.ctx, this.masterGain, compressor);
+      for (const key of ['rifle', 'shotgun', 'sniper', 'mag_in', 'mag_out', 'bolt_rack'])
+        void this.preloadCustom(key);
+      for (const sample of samples) void this.preloadCustom(sample);
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
@@ -55,6 +73,7 @@ export class SoundFx {
   public toggleMute(): boolean {
     this.muted = !this.muted;
     if (this.masterGain && this.ctx) {
+      this.stepBus?.gain.setTargetAtTime(this.muted ? 0 : 0.9, this.ctx.currentTime, 0.03);
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.9, this.ctx.currentTime, 0.03);
     }
     return this.muted;
@@ -63,6 +82,7 @@ export class SoundFx {
   public updateListener(pos: Vec3, yaw: number): void {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
+    this.listenerPos = pos;
     const listener = ctx.listener;
     const now = ctx.currentTime;
     const fwdX = -Math.sin(yaw);
@@ -83,12 +103,13 @@ export class SoundFx {
 
   public setAmbient(mapId: MapId): void {
     if (this.ambientMap === mapId && this.ambientSource) return;
-    this.ambientMap = mapId;
     this.stopAmbient();
+    this.ambientMap = mapId;
 
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain || !this.noiseBuffer) return;
 
+    this.acoustics?.setMap(mapId);
     const customName = AMBIENT_FILE[mapId];
     const customBuf = this.customBuffers.get(customName);
     if (customBuf) {
@@ -99,6 +120,8 @@ export class SoundFx {
     this.preloadCustom(customName).then((loaded) => {
       if (loaded && this.ambientMap === mapId && this.ctx) {
         this.stopAmbient();
+        this.ambientMap = mapId;
+        this.acoustics?.setMap(mapId);
         this.startAmbientBuffer(this.ctx, loaded, 0.14);
       }
     });
@@ -109,8 +132,13 @@ export class SoundFx {
 
     const filter = ctx.createBiquadFilter();
     filter.type = mapId === 'blackout_core' ? 'lowpass' : 'bandpass';
-    filter.frequency.value =
-      mapId === 'blackout_core' ? 130 : mapId === 'labyrinth' ? 720 : 440;
+    filter.frequency.value = mapId === 'blackout_core' ? 130 : mapId === 'labyrinth' ? 720 : 440;
+    this.gust = ctx.createOscillator();
+    this.gust.frequency.value = mapId === 'blackout_core' ? 0.32 : 0.09;
+    const depth = ctx.createGain();
+    depth.gain.value = filter.frequency.value * 0.32;
+    this.gust.connect(depth).connect(filter.frequency);
+    this.gust.start();
     filter.Q.value = mapId === 'labyrinth' ? 2.2 : 0.85;
 
     const gain = ctx.createGain();
@@ -133,6 +161,11 @@ export class SoundFx {
   }
 
   public stopAmbient(): void {
+    this.gust?.stop();
+    this.gust?.disconnect();
+    this.gust = undefined;
+    this.acoustics?.setMap(null);
+    this.ambientMap = null;
     if (this.ambientSource) {
       try {
         this.ambientSource.stop();
@@ -152,15 +185,41 @@ export class SoundFx {
     }
   }
 
-  public playFootstep(isGrass: boolean, sprinting: boolean): void {
-    const key = isGrass ? 'footstep_grass' : 'footstep_stone';
-    if (this.tryPlayCustom(key, undefined, sprinting ? 0.48 : 0.28)) return;
-    this.noiseBurst(
-      isGrass ? 560 + Math.random() * 180 : 980 + Math.random() * 240,
-      1.3,
-      0.065,
-      sprinting ? 0.07 : 0.038
-    );
+  public playFootstep(mapId: MapId, pos: Vec3, sprinting: boolean, remote = false): void {
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running' || !this.stepBus || this.muted) return;
+    const distance = remote
+      ? Math.hypot(
+          pos.x - this.listenerPos.x,
+          pos.y - this.listenerPos.y,
+          pos.z - this.listenerPos.z
+        )
+      : 0;
+    if (distance >= 22) return;
+    const surface = surfaceAt(getMap(mapId), pos);
+    const override = surface === 'grass' ? 'footstep_grass' : 'footstep_stone';
+    if (!this.customBuffers.has(override)) void this.preloadCustom(override);
+    const custom = this.customBuffers.get(override);
+    const buffer = custom ?? this.customBuffers.get(this.footsteps.pick(surface));
+    if (!buffer) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = 1.035 + Math.random() * 0.05;
+    const trim = { grass: 1, dirt: 0.62, hard: 0.24, snow: 0.22, metal: 0.2 };
+    const level =
+      (custom ? 0.32 : trim[surface]) *
+      (sprinting ? 0.68 : 0.5) *
+      (remote ? 0.53 * (1 - distance / 22) : 1);
+    const gain = ctx.createGain();
+    const now = ctx.currentTime;
+    const duration = Math.min(sprinting ? 0.19 : 0.215, buffer.duration / src.playbackRate.value);
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(level, now + 0.004);
+    gain.gain.setValueAtTime(level, now + duration * 0.46);
+    gain.gain.linearRampToValueAtTime(0, now + duration);
+    src.connect(gain).connect(this.createDestination(ctx, remote ? pos : undefined, this.stepBus));
+    src.start(now);
+    src.stop(now + duration);
   }
 
   public playJump(): void {
@@ -175,7 +234,7 @@ export class SoundFx {
   }
 
   public playShoot(weaponId: WeaponId = 'rifle', origin?: Vec3): void {
-    if (this.tryPlayCustom(weaponId, origin, 0.85)) return;
+    if (this.tryPlayCustom(weaponId, origin, origin ? 0.82 : 1.15)) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain || !this.noiseBuffer) return;
 
@@ -192,21 +251,21 @@ export class SoundFx {
       filter.frequency.setValueAtTime(1350, now);
       filter.frequency.exponentialRampToValueAtTime(180, now + 0.24);
       nGain.gain.setValueAtTime(0.36, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
       this.toneTo(ctx, dest, 'sine', 135, 34, 0.22, 0.3);
     } else if (weaponId === 'sniper') {
       filter.type = 'bandpass';
       filter.frequency.setValueAtTime(1750, now);
       filter.Q.value = 0.75;
       nGain.gain.setValueAtTime(0.34, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
       this.toneTo(ctx, dest, 'sine', 165, 42, 0.25, 0.26);
     } else {
       filter.type = 'bandpass';
       filter.frequency.setValueAtTime(1450, now);
       filter.Q.value = 0.65;
       nGain.gain.setValueAtTime(0.24, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
       this.toneTo(ctx, dest, 'sine', 180, 56, 0.09, 0.18);
     }
 
@@ -214,22 +273,36 @@ export class SoundFx {
     filter.connect(nGain);
     nGain.connect(dest);
     noise.start(now);
-    noise.stop(now + 0.34);
+    noise.stop(now + 0.29);
+    // Short mechanical transient and a low, decaying reflection.
+    const tail = ctx.createBufferSource();
+    tail.buffer = this.noiseBuffer;
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = weaponId === 'sniper' ? 850 : 560;
+    const envelope = ctx.createGain();
+    envelope.gain.setValueAtTime(0.001, now);
+    envelope.gain.linearRampToValueAtTime(weaponId === 'rifle' ? 0.12 : 0.26, now + 0.028);
+    envelope.gain.exponentialRampToValueAtTime(0.001, now + (weaponId === 'rifle' ? 0.145 : 0.285));
+    tail.connect(low).connect(envelope).connect(dest);
+    tail.start(now, 0.31);
+    tail.stop(now + 0.29);
+    this.noiseBurst(3700, 1.1, 0.042, 0.12, origin);
   }
 
   public playMagOut(): void {
-    if (this.tryPlayCustom('mag_out', undefined, 0.65)) return;
+    if (this.tryPlayCustom('mag_out', undefined, 0.95)) return;
     this.noiseBurst(1600, 2.2, 0.055, 0.09);
   }
 
   public playMagIn(): void {
-    if (this.tryPlayCustom('mag_in', undefined, 0.7)) return;
+    if (this.tryPlayCustom('mag_in', undefined, 0.96)) return;
     this.noiseBurst(950, 1.4, 0.07, 0.13);
     this.tone('sine', 150, 75, 0.06, 0.1);
   }
 
   public playBoltRack(): void {
-    if (this.tryPlayCustom('bolt_rack', undefined, 0.7)) return;
+    if (this.tryPlayCustom('bolt_rack', undefined, 0.94)) return;
     this.noiseBurst(2200, 2.8, 0.045, 0.09);
     setTimeout(() => this.noiseBurst(2600, 3.0, 0.055, 0.11), 80);
   }
@@ -371,8 +444,8 @@ export class SoundFx {
     }, 105);
   }
 
-  private createDestination(ctx: AudioContext, origin?: Vec3): AudioNode {
-    if (!origin || !this.masterGain) return this.masterGain ?? ctx.destination;
+  private createDestination(ctx: AudioContext, origin?: Vec3, output = this.masterGain): AudioNode {
+    if (!origin || !output) return output ?? ctx.destination;
     const panner = ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
@@ -380,9 +453,19 @@ export class SoundFx {
     panner.maxDistance = 65;
     panner.rolloffFactor = 1.25;
     panner.positionX.setValueAtTime(origin.x, ctx.currentTime);
-    panner.positionY.setValueAtTime(origin.y + 1.2, ctx.currentTime);
+    panner.positionY.setValueAtTime(
+      origin.y + (output === this.stepBus ? 0.12 : 1.2),
+      ctx.currentTime
+    );
     panner.positionZ.setValueAtTime(origin.z, ctx.currentTime);
-    panner.connect(this.masterGain);
+    if (this.ambientMap && obstructed(getMap(this.ambientMap), this.listenerPos, origin)) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 720;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.48;
+      panner.connect(filter).connect(gain).connect(output);
+    } else panner.connect(output);
     return panner;
   }
 
@@ -391,8 +474,19 @@ export class SoundFx {
       return Promise.resolve(this.customBuffers.get(name) ?? null);
     }
     this.customBuffers.set(name, null);
-    return fetch(`/sfx/${name}.mp3`)
-      .then((res) => (res.ok ? res.arrayBuffer() : null))
+    return fetch('/sfx/' + name + (name.startsWith('default_') ? '.ogg' : '.mp3'))
+      .then((res) =>
+        res.ok && !res.headers.get('content-type')?.includes('text/html') ? res.arrayBuffer() : null
+      )
+      .then(async (data) => {
+        if (
+          data ||
+          !['rifle', 'shotgun', 'sniper', 'mag_in', 'mag_out', 'bolt_rack'].includes(name)
+        )
+          return data;
+        const res = await fetch('/sfx/' + name + '.wav');
+        return res.ok ? res.arrayBuffer() : null;
+      })
       .then((ab) => (ab && this.ctx ? this.ctx.decodeAudioData(ab) : null))
       .then((decoded) => {
         if (decoded) this.customBuffers.set(name, decoded);
@@ -409,6 +503,9 @@ export class SoundFx {
       if (!buf) return false;
       const src = ctx.createBufferSource();
       src.buffer = buf;
+      if (['rifle', 'shotgun', 'sniper'].includes(name))
+        src.playbackRate.value = 0.975 + Math.random() * 0.05;
+      else if (['mag_in', 'mag_out', 'bolt_rack'].includes(name)) src.playbackRate.value = 1.1;
       const gain = ctx.createGain();
       gain.gain.value = volume;
       src.connect(gain);

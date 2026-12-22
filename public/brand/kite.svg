@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="#ffcc09">
+  <title>Gramer Khela</title>
+  <g stroke="#00352b" stroke-linejoin="round" stroke-linecap="round">
+    <path stroke-width="1.6" d="M28 54Q21 63 14 56C6 48 1 54 1 60Q6 55 12 60Q22 68 29 56Z"/>
+    <path stroke-width="2.4" d="M37 2Q39 0 41 3L61 30Q62 32 60 33L28 56 6 27Q4 25 7 23Z"/>
+    <path fill="#ff761b" stroke-width="1.8" d="M28 55 31 44Q46 37 60 33Z"/>
+    <path fill="none" stroke-width="1.7" d="M16 17Q33 8 53 19M39 2Q35 14 34 24"/>
+    <g fill="#fff2d5" stroke-width="1.4">
+      <ellipse cx="25" cy="25" rx="8" ry="9" transform="rotate(30 25 25)"/>
+      <ellipse cx="43" cy="26" rx="8" ry="9" transform="rotate(30 43 26)"/>
+    </g>
+    <path fill="#00352b" stroke-width="1.4" d="M28 34Q32 35 37 34C35 42 28 42 28 34Z"/>
+    <path fill="#7ce39b" stroke-width="1.2" d="M27 55Q20 46 20 55Q19 58 27 56Q34 64 35 56Q36 52 27 55Z"/>
+  </g>
+  <g fill="#00352b">
+    <ellipse cx="28" cy="26" rx="5" ry="7.6" transform="rotate(21 28 26)"/>
+    <ellipse cx="46" cy="27" rx="5" ry="7.6" transform="rotate(21 46 27)"/>
+  </g>
+  <g fill="#fff8df"><circle cx="30" cy="23" r="1.6"/><circle cx="48" cy="24" r="1.6"/></g>
+  <path fill="#ff6641" d="M30 38Q32 36 35 37Q32 41 30 38"/>
+</svg>

@@ -1,3 +1,7 @@
+import { batchStatic } from './graphics/StaticBatch';
+import { palmGrove, villageWindows } from './graphics/VillageDetails';
+import { SurfaceLibrary } from './assets/SurfaceLibrary';
+import { meadow } from './graphics/VegetationSystem';
 import * as THREE from 'three';
 import { getMap, type ArenaRamp, type MapDefinition } from '@shared/maps/index';
 import type { MapId } from '@shared/protocol';
@@ -5,6 +9,11 @@ import { ModelRegistry } from '@/game/ModelRegistry';
 import { ProceduralTextures } from '@/game/ProceduralTextures';
 
 export class ArenaBuilder {
+  private surfaces = new SurfaceLibrary();
+  private wind = { value: 0 };
+  private grass?: THREE.Mesh;
+  private touch: boolean;
+  private density = 0.75;
   private scene: THREE.Scene;
   private group = new THREE.Group();
   private lightGroup = new THREE.Group();
@@ -23,7 +32,8 @@ export class ArenaBuilder {
   private baseFogColor = new THREE.Color();
   private baseStripColor = new THREE.Color();
 
-  constructor(scene: THREE.Scene, initialMapId: MapId = 'sector_09') {
+  constructor(scene: THREE.Scene, initialMapId: MapId = 'sector_09', touch = false) {
+    this.touch = touch;
     this.scene = scene;
     this.currentMap = getMap(initialMapId);
     this.fog = new THREE.FogExp2(this.currentMap.theme.fogColor, this.currentMap.theme.fogDensity);
@@ -31,11 +41,12 @@ export class ArenaBuilder {
 
     this.hemiLight = new THREE.HemisphereLight(0xfff8e8, 0x4d6b3b, 1.55);
     this.dirLight = new THREE.DirectionalLight(0xffe4b0, 1.75);
-    this.dirLight.position.set(24, 38, 18);
+    this.dirLight.position.set(32, 28, -22);
+    this.dirLight.shadow.normalBias = 0.035;
     this.dirLight.shadow.mapSize.set(1024, 1024);
     this.dirLight.shadow.camera.near = 2;
     this.dirLight.shadow.camera.far = 110;
-    const d = 34;
+    const d = 40;
     this.dirLight.shadow.camera.left = -d;
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
@@ -48,8 +59,25 @@ export class ArenaBuilder {
     this.buildCurrentMap();
   }
 
-  public setHighQuality(enabled: boolean): void {
+  public setHighQuality(
+    enabled: boolean,
+    size = this.dirLight.shadow.mapSize.x,
+    density = this.density
+  ): void {
+    this.density = density;
+    if (this.grass)
+      this.grass.geometry.setDrawRange(
+        0,
+        Math.floor((this.grass.geometry.attributes.position.count * density) / 3) * 3
+      );
+    const shadow = this.dirLight.shadow;
+    if (shadow.mapSize.x !== size) {
+      shadow.mapSize.setScalar(size);
+      shadow.map?.dispose();
+      shadow.map = null;
+    }
     this.highQuality = enabled;
+    this.lightGroup.visible = enabled || !this.currentMap.theme.outdoor;
     this.dirLight.castShadow = enabled;
     if (this.ambientPoints) this.ambientPoints.visible = enabled;
   }
@@ -66,24 +94,34 @@ export class ArenaBuilder {
   }
 
   public update(dt: number, blackout: boolean, blindfolded: boolean, elapsed: number): void {
+    this.wind.value = elapsed;
+    this.scene.backgroundIntensity = blindfolded
+      ? 0
+      : (this.currentMap.theme.decor === 'citadel' ? 0.45 : 0.86) * (1 - this.blackoutBlend * 0.95);
+    this.scene.environmentIntensity = blindfolded
+      ? 0
+      : (this.currentMap.theme.decor === 'citadel' ? 0.48 : 0.32) * (1 - this.blackoutBlend * 0.95);
     const theme = this.currentMap.theme;
 
     for (let i = 0; i < this.animatedProps.length; i++) {
       const obj = this.animatedProps[i];
-      if (obj.userData.driftCloud) {
-        obj.position.x += dt * 0.65;
-        if (obj.position.x > 64) obj.position.x = -64;
-      } else {
-        obj.rotation.y += dt * (i % 2 === 0 ? 0.65 : -0.5);
-        if (obj.userData.bobBaseY !== undefined) {
-          obj.position.y = (obj.userData.bobBaseY as number) + Math.sin(elapsed * 2 + i) * 0.22;
-        }
+
+      obj.rotation.y += dt * (i % 2 === 0 ? 0.65 : -0.5);
+      if (obj.userData.bobBaseY !== undefined) {
+        obj.position.y = (obj.userData.bobBaseY as number) + Math.sin(elapsed * 2 + i) * 0.22;
       }
     }
 
     if (this.ambientPoints && this.ambientPoints.visible) {
       this.ambientPoints.rotation.y += dt * 0.03;
-      this.ambientPoints.position.y = Math.sin(elapsed * 0.6) * 0.4;
+      if (theme.decor === 'citadel') {
+        const positions = this.ambientPoints.geometry.attributes.position;
+        for (let i = 0; i < positions.count; i++) {
+          const y = positions.getY(i) - dt * (0.7 + (i % 5) * 0.16);
+          positions.setY(i, y < 0 ? 9 : y);
+        }
+        positions.needsUpdate = true;
+      } else this.ambientPoints.position.y = Math.sin(elapsed * 0.6) * 0.4;
     }
 
     if (blindfolded) {
@@ -127,11 +165,16 @@ export class ArenaBuilder {
 
   public dispose(): void {
     this.clearCurrentMap();
+    this.dirLight.shadow.dispose();
   }
 
   private clearCurrentMap(): void {
+    this.surfaces.clear(this.scene);
+    this.grass = undefined;
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+        if (obj instanceof THREE.InstancedMesh) obj.dispose();
+        if (obj.material.map instanceof THREE.CanvasTexture) obj.material.map.dispose();
         obj.geometry.dispose();
         if (Array.isArray(obj.material)) {
           obj.material.forEach((m) => m.dispose());
@@ -186,11 +229,17 @@ export class ArenaBuilder {
     this.buildSignatureDecor(map);
     this.buildAmbientParticles(map);
     this.applyShadowFlags();
+    batchStatic(this.group, this.animatedProps);
+    if (theme.decor === 'village') {
+      this.group.add(palmGrove(this.wind, this.touch), villageWindows(map));
+      this.grass = meadow(map, this.wind, this.touch);
+      this.group.add(this.grass);
+    }
     this.setHighQuality(this.highQuality);
   }
 
   private buildAmbientParticles(map: MapDefinition): void {
-    const count = 120;
+    const count = map.theme.decor === 'citadel' ? 650 : 120;
     const positions = new Float32Array(count * 3);
     const span = map.halfSize * 1.9;
     for (let i = 0; i < count; i++) {
@@ -259,25 +308,6 @@ export class ArenaBuilder {
     return tex;
   }
 
-  private createSkyTexture(top: string, horizon: string): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 32;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      const grad = ctx.createLinearGradient(0, 0, 0, 256);
-      grad.addColorStop(0, top);
-      grad.addColorStop(0.45, '#72bce0');
-      grad.addColorStop(0.62, horizon);
-      grad.addColorStop(1, horizon);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, 32, 256);
-    }
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
   private buildFloorAndSky(map: MapDefinition): void {
     const isVillage = map.theme.decor === 'village';
     const floorTex = isVillage
@@ -289,6 +319,7 @@ export class ArenaBuilder {
       roughness: isVillage ? 0.92 : 0.72,
       metalness: isVillage ? 0.04 : 0.22,
     });
+    this.surfaces.apply(floorMat, isVillage ? 'grass' : map.theme.decor, 12);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(map.halfSize * 2, map.halfSize * 2),
       floorMat
@@ -305,7 +336,11 @@ export class ArenaBuilder {
       ceiling.position.y = map.wallHeight;
       this.group.add(ceiling);
 
-      const beamMat = new THREE.MeshStandardMaterial({ color: map.theme.wallColor, roughness: 0.7, metalness: 0.4 });
+      const beamMat = new THREE.MeshStandardMaterial({
+        color: map.theme.wallColor,
+        roughness: 0.7,
+        metalness: 0.4,
+      });
       const stripMat = this.createStripMat(map.theme.stripPrimary);
       for (let z = -20; z <= 20; z += 10) {
         const beam = new THREE.Mesh(new THREE.BoxGeometry(map.halfSize * 2, 0.45, 0.7), beamMat);
@@ -324,6 +359,7 @@ export class ArenaBuilder {
         new THREE.PlaneGeometry(200, 200),
         new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95 })
       );
+      this.surfaces.apply(outerMeadow.material, 'grass', 36);
       outerMeadow.rotation.x = -Math.PI / 2;
       outerMeadow.position.y = -0.08;
       this.group.add(outerMeadow);
@@ -333,35 +369,13 @@ export class ArenaBuilder {
         new THREE.CircleGeometry(12.2, 40),
         new THREE.MeshStandardMaterial({ map: dirtTex, roughness: 0.92 })
       );
+      this.surfaces.apply(dirtCenter.material, 'soil', 6);
       dirtCenter.rotation.x = -Math.PI / 2;
       dirtCenter.position.y = 0.015;
       this.group.add(dirtCenter);
     }
 
-    if (map.theme.skyTop && map.theme.skyHorizon) {
-      const skyDome = new THREE.Mesh(
-        new THREE.SphereGeometry(120, 24, 16),
-        new THREE.MeshBasicMaterial({
-          map: this.createSkyTexture(map.theme.skyTop, map.theme.skyHorizon),
-          side: THREE.BackSide,
-          fog: false,
-        })
-      );
-      this.group.add(skyDome);
-    }
-
-    const sunColor =
-      map.theme.decor === 'citadel'
-        ? 0xb8f3ff
-        : map.theme.decor === 'bazaar'
-          ? 0xffe6a3
-          : 0xfff3c4;
-    const sun = new THREE.Mesh(
-      new THREE.SphereGeometry(5.2, 16, 16),
-      new THREE.MeshBasicMaterial({ color: sunColor, fog: false })
-    );
-    sun.position.set(38, 36, -48);
-    this.group.add(sun);
+    this.surfaces.illuminate(this.scene, map.theme.decor);
   }
 
   private buildBoxes(map: MapDefinition): void {
@@ -408,19 +422,22 @@ export class ArenaBuilder {
       metalness: 0.12,
     });
     const roofRedMat = new THREE.MeshStandardMaterial({
-      map: redTinTex ?? undefined,
-      bumpMap: redTinTex ?? undefined,
+      map: redTinTex,
+      bumpMap: redTinTex,
       bumpScale: 0.06,
       roughness: 0.52,
       metalness: 0.35,
     });
     const roofTealMat = new THREE.MeshStandardMaterial({
-      map: tealTinTex ?? undefined,
-      bumpMap: tealTinTex ?? undefined,
+      map: tealTinTex,
+      bumpMap: tealTinTex,
       bumpScale: 0.06,
       roughness: 0.52,
       metalness: 0.35,
     });
+    for (const material of [wallMat, pillarMat, blockMat, platMat]) {
+      this.surfaces.apply(material, map.theme.decor, 1);
+    }
     const woodCapMat = new THREE.MeshStandardMaterial({ color: 0x7c5333, roughness: 0.85 });
 
     const primaryStrip = this.createStripMat(map.theme.stripPrimary);
@@ -428,12 +445,7 @@ export class ArenaBuilder {
 
     for (const b of map.boxes) {
       const w = b.maxX - b.minX;
-      const h =
-        b.kind === 'wall' && map.theme.outdoor
-          ? isVillage
-            ? 2.8
-            : 5.6
-          : b.maxY - b.minY;
+      const h = b.kind === 'wall' && map.theme.outdoor ? (isVillage ? 2.8 : 5.6) : b.maxY - b.minY;
       const d = b.maxZ - b.minZ;
       const cx = (b.minX + b.maxX) / 2;
       const cy = b.minY + h / 2;
@@ -449,6 +461,15 @@ export class ArenaBuilder {
               : blockMat;
 
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      const uv = mesh.geometry.attributes.uv;
+      for (let i = 0; i < uv.count; i++) {
+        const side = Math.floor(i / 8);
+        uv.setXY(
+          i,
+          (uv.getX(i) * (side === 0 ? d : w)) / 3,
+          (uv.getY(i) * (side === 1 ? d : h)) / 3
+        );
+      }
       mesh.position.set(cx, cy, cz);
       this.group.add(mesh);
 
@@ -466,7 +487,10 @@ export class ArenaBuilder {
           roof.position.set(cx, b.maxY + 0.78, cz);
           this.group.add(roof);
         } else if (b.kind === 'alcove') {
-          const tinRoof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.55, 0.16, d + 0.45), roofTealMat);
+          const tinRoof = new THREE.Mesh(
+            new THREE.BoxGeometry(w + 0.55, 0.16, d + 0.45),
+            roofTealMat
+          );
           tinRoof.position.set(cx, b.maxY + 0.09, cz);
           this.group.add(tinRoof);
         } else if (b.kind === 'block') {
@@ -508,6 +532,7 @@ export class ArenaBuilder {
       roughness: 0.78,
       metalness: 0.15,
     });
+    this.surfaces.apply(rampMat, isVillage ? 'soil' : map.theme.decor, 2);
     const railMat = isVillage
       ? new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.85 })
       : this.createStripMat(map.theme.stripPrimary);
@@ -544,7 +569,11 @@ export class ArenaBuilder {
     const sideOffsets = r.axis === 'z' ? [-w / 2 + 0.1, w / 2 - 0.1] : [-d / 2 + 0.1, d / 2 - 0.1];
     for (const off of sideOffsets) {
       const rail = new THREE.Mesh(
-        new THREE.BoxGeometry(r.axis === 'z' ? 0.12 : slopeLen, 0.1, r.axis === 'z' ? slopeLen : 0.12),
+        new THREE.BoxGeometry(
+          r.axis === 'z' ? 0.12 : slopeLen,
+          0.1,
+          r.axis === 'z' ? slopeLen : 0.12
+        ),
         railMat
       );
       if (r.axis === 'z') {
@@ -572,6 +601,7 @@ export class ArenaBuilder {
 
       const dirtTex = ProceduralTextures.createPackedDirt();
       const pathMat = new THREE.MeshStandardMaterial({ map: dirtTex, roughness: 0.94 });
+      this.surfaces.apply(pathMat, 'soil', 1);
       const paths: [number, number, number, number][] = [
         [0, -18, 2.8, 13],
         [0, 18, 2.8, 13],
@@ -580,6 +610,8 @@ export class ArenaBuilder {
       ];
       for (const [x, z, w, d] of paths) {
         const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d), pathMat);
+        const uv = p.geometry.attributes.uv;
+        for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * w) / 4, (uv.getY(i) * d) / 4);
         p.rotation.x = -Math.PI / 2;
         p.position.set(x, 0.012, z);
         this.group.add(p);
@@ -688,7 +720,11 @@ export class ArenaBuilder {
         this.animatedProps.push(crystal);
       }
 
-      const spireMat = new THREE.MeshStandardMaterial({ color: 0x244257, roughness: 0.45, metalness: 0.35 });
+      const spireMat = new THREE.MeshStandardMaterial({
+        color: 0x244257,
+        roughness: 0.45,
+        metalness: 0.35,
+      });
       const spires: [number, number, number][] = [
         [-38, 22, -32],
         [38, 26, -30],
@@ -704,17 +740,13 @@ export class ArenaBuilder {
   }
 
   private buildVillageDecor(): void {
-    const barkTex = ProceduralTextures.createTreeBark();
     const shadowTex = ProceduralTextures.createContactShadow();
     const brickTex = ProceduralTextures.createBrickPlaster();
     const redTinTex = ProceduralTextures.createTinRoof('#b34934', '#cc5c45');
 
-    const trunkMat = new THREE.MeshStandardMaterial({ map: barkTex, roughness: 0.92 });
-    const leafDeep = new THREE.MeshStandardMaterial({ color: 0x2a6630, roughness: 0.85 });
-    const leafMid = new THREE.MeshStandardMaterial({ color: 0x3f8a3e, roughness: 0.85 });
-    const leafSun = new THREE.MeshStandardMaterial({ color: 0x5ca64b, roughness: 0.82 });
     const hayMat = new THREE.MeshStandardMaterial({ color: 0xd9a74a, roughness: 0.92 });
     const hutWallMat = new THREE.MeshStandardMaterial({ map: brickTex, roughness: 0.88 });
+    this.surfaces.apply(hutWallMat, 'village', 2);
     const tinRoofMat = new THREE.MeshStandardMaterial({
       map: redTinTex,
       bumpMap: redTinTex,
@@ -747,35 +779,12 @@ export class ArenaBuilder {
       [-18, 0, 35],
       [18, 0, 35],
     ];
-    const treeFallbackGroup = new THREE.Group();
-    treePositions.forEach(([tx, ty, tz], i) => {
-      const trunkH = 5.6 + (i % 3) * 1.4;
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.72, trunkH, 8), trunkMat);
-      trunk.position.set(tx, ty + trunkH / 2, tz);
-      treeFallbackGroup.add(trunk);
-
-      const c1 = new THREE.Mesh(new THREE.IcosahedronGeometry(2.9 + (i % 2) * 0.5, 1), leafDeep);
-      c1.position.set(tx, ty + trunkH + 1.0, tz);
-      treeFallbackGroup.add(c1);
-
-      const c2 = new THREE.Mesh(new THREE.IcosahedronGeometry(2.2, 1), leafMid);
-      c2.position.set(tx + 1.5, ty + trunkH + 0.5, tz - 0.9);
-      treeFallbackGroup.add(c2);
-
-      const c3 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.9, 1), leafSun);
-      c3.position.set(tx - 1.3, ty + trunkH + 1.8, tz + 0.7);
-      treeFallbackGroup.add(c3);
-
-      addShadow(tx, tz, 4.2);
-    });
-    this.group.add(treeFallbackGroup);
-
     const mapIdAtBuild = this.currentMap.id;
     void ModelRegistry.getInstance()
       .loadPropModel('tree')
       .then((glb) => {
         if (!glb || this.currentMap.id !== mapIdAtBuild) return;
-        treeFallbackGroup.visible = false;
+
         treePositions.forEach(([tx, ty, tz], i) => {
           const clone = glb.clone(true);
           clone.position.set(tx, ty, tz);
@@ -831,41 +840,24 @@ export class ArenaBuilder {
       addShadow(hx, hz, 2.1);
     }
 
-    const pond = new THREE.Mesh(
-      new THREE.CircleGeometry(10.5, 32),
-      new THREE.MeshBasicMaterial({ color: 0x2ca6c4, transparent: true, opacity: 0.85 })
-    );
+    const water = new THREE.MeshStandardMaterial({
+      color: 0x397878,
+      roughness: 0.15,
+      metalness: 0.32,
+    });
+    water.onBeforeCompile = (shader) => {
+      shader.uniforms.rippleTime = this.wind;
+      shader.fragmentShader =
+        'uniform float rippleTime;\n' +
+        shader.fragmentShader.replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+        normal=normalize(normal+vec3(0.08*sin(vViewPosition.x*5.+rippleTime),0.06*cos(vViewPosition.z*9.-rippleTime*1.4),0.));`
+        );
+    };
+    const pond = new THREE.Mesh(new THREE.CircleGeometry(10.5, 32), water);
     pond.rotation.x = -Math.PI / 2;
     pond.position.set(42, 0.02, 22);
     this.group.add(pond);
-
-    const cloudMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.82,
-      fog: false,
-    });
-    const cloudSpots: [number, number, number][] = [
-      [-34, 24, -26],
-      [12, 28, -36],
-      [-8, 26, 24],
-      [34, 27, 14],
-    ];
-    for (const [cx, cy, cz] of cloudSpots) {
-      const cloud = new THREE.Group();
-      const p1 = new THREE.Mesh(new THREE.IcosahedronGeometry(2.6, 1), cloudMat);
-      p1.scale.set(2.2, 0.65, 1.1);
-      const p2 = new THREE.Mesh(new THREE.IcosahedronGeometry(2.0, 1), cloudMat);
-      p2.position.set(2.4, 0.5, 0.4);
-      p2.scale.set(1.6, 0.7, 1.0);
-      const p3 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.8, 1), cloudMat);
-      p3.position.set(-2.2, 0.3, -0.3);
-      p3.scale.set(1.5, 0.65, 1.0);
-      cloud.add(p1, p2, p3);
-      cloud.position.set(cx, cy, cz);
-      cloud.userData.driftCloud = true;
-      this.group.add(cloud);
-      this.animatedProps.push(cloud);
-    }
   }
 }

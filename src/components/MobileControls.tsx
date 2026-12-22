@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import {
   ArrowUp,
   Bomb,
@@ -48,7 +48,10 @@ export function MobileControls({
   onOpenMenu,
   onRequestFullscreen,
 }: MobileControlsProps) {
-  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const knob = useRef<HTMLDivElement>(null);
+  const moveKnob = (x: number, y: number) => {
+    if (knob.current) knob.current.style.transform = `translate3d(${x}px,${y}px,0)`;
+  };
   const joyPointerId = useRef<number | null>(null);
   const joyCenter = useRef({ x: 0, y: 0 });
   const lookPointerId = useRef<number | null>(null);
@@ -76,7 +79,7 @@ export function MobileControls({
     if (joyPointerId.current !== e.pointerId) return;
     e.stopPropagation();
     joyPointerId.current = null;
-    setKnob({ x: 0, y: 0 });
+    moveKnob(0, 0);
     onMove(0, 0, false);
   };
 
@@ -87,7 +90,7 @@ export function MobileControls({
     const clamped = Math.min(JOY_MAX_RADIUS, dist);
     const nx = dist > 0 ? (dx / dist) * clamped : 0;
     const ny = dist > 0 ? (dy / dist) * clamped : 0;
-    setKnob({ x: nx, y: ny });
+    moveKnob(nx, ny);
 
     const normX = nx / JOY_MAX_RADIUS;
     const normY = -ny / JOY_MAX_RADIUS;
@@ -138,17 +141,16 @@ export function MobileControls({
     onPrimaryChange(false);
   };
 
-  const secondaryCd =
-    hud.role === 'seeker' ? hud.scanCooldownMs : hud.dashCooldownMs;
+  const secondaryCd = hud.role === 'seeker' ? hud.scanCooldownMs : hud.dashCooldownMs;
 
   if (hud.role === 'spectator') {
     return (
       <div className="mc-layer">
         <div className="mc-top-left">
-          <button className="mc-menu-btn" onClick={onOpenMenu}>
+          <button className="mc-menu-btn" aria-label="Menu" onClick={onOpenMenu}>
             <Menu size={16} />
           </button>
-          <button className="mc-menu-btn" onClick={onRequestFullscreen}>
+          <button className="mc-menu-btn" aria-label="Fullscreen" onClick={onRequestFullscreen}>
             <Maximize2 size={15} />
           </button>
         </div>
@@ -172,13 +174,14 @@ export function MobileControls({
         onPointerMove={handleLookMove}
         onPointerUp={handleLookUp}
         onPointerCancel={handleLookUp}
+        onLostPointerCapture={handleLookUp}
       />
 
       <div className="mc-top-left">
-        <button className="mc-menu-btn" onClick={onOpenMenu}>
+        <button className="mc-menu-btn" aria-label="Menu" onClick={onOpenMenu}>
           <Menu size={16} />
         </button>
-        <button className="mc-menu-btn" onClick={onRequestFullscreen}>
+        <button className="mc-menu-btn" aria-label="Fullscreen" onClick={onRequestFullscreen}>
           <Maximize2 size={15} />
         </button>
       </div>
@@ -189,11 +192,9 @@ export function MobileControls({
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
+        onLostPointerCapture={handleJoyUp}
       >
-        <div
-          className="mc-joy-knob"
-          style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
-        />
+        <div className="mc-joy-knob" ref={knob} />
       </div>
 
       {hud.mode === 'shooter' && (
@@ -207,6 +208,7 @@ export function MobileControls({
             {WEAPON_LIST.map((w) => (
               <button
                 key={w.id}
+                aria-label={w.name}
                 type="button"
                 className={`mc-weapon-btn ${hud.weaponId === w.id ? 'active' : ''}`}
                 onPointerDown={(e) => {
@@ -226,6 +228,7 @@ export function MobileControls({
           {hud.mode === 'shooter' && (
             <>
               <button
+                aria-label="Aim"
                 type="button"
                 className={`mc-btn sm ${hud.adsActive ? 'active' : ''}`}
                 onPointerDown={(e) => {
@@ -237,6 +240,7 @@ export function MobileControls({
               </button>
 
               <button
+                aria-label="Reload"
                 type="button"
                 className="mc-btn sm"
                 onPointerDown={(e) => {
@@ -248,6 +252,7 @@ export function MobileControls({
               </button>
 
               <button
+                aria-label="Scan"
                 type="button"
                 className="mc-btn sm"
                 onPointerDown={(e) => {
@@ -265,6 +270,7 @@ export function MobileControls({
           )}
 
           <button
+            aria-label="Grenade"
             type="button"
             className="mc-btn sm"
             onPointerDown={(e) => {
@@ -278,6 +284,7 @@ export function MobileControls({
 
         <div className="mc-main-row">
           <button
+            aria-label="Ability"
             type="button"
             className="mc-btn"
             onPointerDown={(e) => {
@@ -295,6 +302,7 @@ export function MobileControls({
           </button>
 
           <button
+            aria-label="Jump"
             type="button"
             className="mc-btn"
             onPointerDown={(e) => {
@@ -308,10 +316,12 @@ export function MobileControls({
           <button
             type="button"
             className="mc-btn primary"
+            aria-label="Primary action"
             onPointerDown={handleFireDown}
             onPointerMove={handleFireMove}
             onPointerUp={handleFireUp}
             onPointerCancel={handleFireUp}
+            onLostPointerCapture={handleFireUp}
           >
             <Crosshair size={26} />
           </button>
