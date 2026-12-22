@@ -1,0 +1,105 @@
+import type { MapDefinition } from '@shared/maps/types';
+
+const HALF = 28;
+const WALL_H = 10;
+
+export const SECTOR_09_MAP: MapDefinition = {
+  id: 'sector_09',
+  name: 'Gramer Math',
+  halfSize: HALF,
+  wallHeight: WALL_H,
+  theme: {
+    outdoor: true,
+    decor: 'village',
+    floorStyle: 'grass',
+    background: 0x6cb8e6,
+    skyTop: '#1f74c9',
+    skyHorizon: '#f5dcaf',
+    fogColor: 0xcfe2df,
+    fogDensity: 0.0045,
+    floorPrimary: '#4d8a3f',
+    floorSecondary: '#3f7634',
+    gridColor: 'rgba(210, 185, 130, 0.22)',
+    wallColor: 0xd9c2a3,
+    pillarColor: 0xc89972,
+    blockColor: 0xd6bc98,
+    platformColor: 0xb2845a,
+    stripPrimary: 0xe6a145,
+    stripSecondary: 0xb5533c,
+    hemiSky: 0xfff8e8,
+    hemiGround: 0x4d6b3b,
+    hemiIntensity: 1.55,
+    dirColor: 0xffe4b0,
+    dirIntensity: 1.75,
+    pointColor: 0xffc86b,
+  },
+  boxes: [
+    { id: 'wall-n', minX: -HALF, maxX: HALF, minY: 0, maxY: WALL_H, minZ: -HALF - 1, maxZ: -HALF, kind: 'wall', accent: 'amber' },
+    { id: 'wall-s', minX: -HALF, maxX: HALF, minY: 0, maxY: WALL_H, minZ: HALF, maxZ: HALF + 1, kind: 'wall', accent: 'amber' },
+    { id: 'wall-w', minX: -HALF - 1, maxX: -HALF, minY: 0, maxY: WALL_H, minZ: -HALF, maxZ: HALF, kind: 'wall', accent: 'amber' },
+    { id: 'wall-e', minX: HALF, maxX: HALF + 1, minY: 0, maxY: WALL_H, minZ: -HALF, maxZ: HALF, kind: 'wall', accent: 'amber' },
+
+    { id: 'core-nw', minX: -6.5, maxX: -4.2, minY: 0, maxY: 7.5, minZ: -6.5, maxZ: -4.2, kind: 'pillar', accent: 'orange' },
+    { id: 'core-ne', minX: 4.2, maxX: 6.5, minY: 0, maxY: 7.5, minZ: -6.5, maxZ: -4.2, kind: 'pillar', accent: 'orange' },
+    { id: 'core-sw', minX: -6.5, maxX: -4.2, minY: 0, maxY: 7.5, minZ: 4.2, maxZ: 6.5, kind: 'pillar', accent: 'orange' },
+    { id: 'core-se', minX: 4.2, maxX: 6.5, minY: 0, maxY: 7.5, minZ: 4.2, maxZ: 6.5, kind: 'pillar', accent: 'orange' },
+
+    { id: 'center-n', minX: -2.4, maxX: 2.4, minY: 0, maxY: 2.1, minZ: -9.5, maxZ: -8.0, kind: 'block', accent: 'amber' },
+    { id: 'center-s', minX: -2.4, maxX: 2.4, minY: 0, maxY: 2.1, minZ: 8.0, maxZ: 9.5, kind: 'block', accent: 'amber' },
+
+    { id: 'plat-w', minX: -23.5, maxX: -15.5, minY: 0, maxY: 3.0, minZ: -8.0, maxZ: 8.0, kind: 'platform', accent: 'orange' },
+    { id: 'plat-w-cover', minX: -16.3, maxX: -15.5, minY: 3.0, maxY: 4.5, minZ: -3.2, maxZ: 3.2, kind: 'block', accent: 'amber' },
+
+    { id: 'plat-e', minX: 15.5, maxX: 23.5, minY: 0, maxY: 3.0, minZ: -8.0, maxZ: 8.0, kind: 'platform', accent: 'orange' },
+    { id: 'plat-e-cover', minX: 15.5, maxX: 16.3, minY: 3.0, maxY: 4.5, minZ: -3.2, maxZ: 3.2, kind: 'block', accent: 'amber' },
+
+    { id: 'alcove-n-w', minX: -13.0, maxX: -11.4, minY: 0, maxY: 5.5, minZ: -28.0, maxZ: -19.5, kind: 'alcove', accent: 'amber' },
+    { id: 'alcove-n-c', minX: -0.8, maxX: 0.8, minY: 0, maxY: 5.5, minZ: -28.0, maxZ: -19.5, kind: 'alcove', accent: 'amber' },
+    { id: 'alcove-n-e', minX: 11.4, maxX: 13.0, minY: 0, maxY: 5.5, minZ: -28.0, maxZ: -19.5, kind: 'alcove', accent: 'amber' },
+    { id: 'alcove-n-lip-w', minX: -9.5, maxX: -3.5, minY: 0, maxY: 2.4, minZ: -19.8, maxZ: -18.5, kind: 'block', accent: 'orange' },
+    { id: 'alcove-n-lip-e', minX: 3.5, maxX: 9.5, minY: 0, maxY: 2.4, minZ: -19.8, maxZ: -18.5, kind: 'block', accent: 'orange' },
+
+    { id: 'alcove-s-w', minX: -13.0, maxX: -11.4, minY: 0, maxY: 5.5, minZ: 19.5, maxZ: 28.0, kind: 'alcove', accent: 'amber' },
+    { id: 'alcove-s-c', minX: -0.8, maxX: 0.8, minY: 0, maxY: 5.5, minZ: 19.5, maxZ: 28.0, kind: 'alcove', accent: 'amber' },
+    { id: 'alcove-s-e', minX: 11.4, maxX: 13.0, minY: 0, maxY: 5.5, minZ: 19.5, maxZ: 28.0, kind: 'alcove', accent: 'amber' },
+    { id: 'alcove-s-lip-w', minX: -9.5, maxX: -3.5, minY: 0, maxY: 2.4, minZ: 18.5, maxZ: 19.8, kind: 'block', accent: 'orange' },
+    { id: 'alcove-s-lip-e', minX: 3.5, maxX: 9.5, minY: 0, maxY: 2.4, minZ: 18.5, maxZ: 19.8, kind: 'block', accent: 'orange' },
+
+    { id: 'corner-nw-1', minX: -23.0, maxX: -17.5, minY: 0, maxY: 3.6, minZ: -22.5, maxZ: -21.2, kind: 'block', accent: 'amber' },
+    { id: 'corner-nw-2', minX: -23.0, maxX: -21.7, minY: 0, maxY: 3.6, minZ: -21.2, maxZ: -16.8, kind: 'block', accent: 'amber' },
+    { id: 'corner-ne-1', minX: 17.5, maxX: 23.0, minY: 0, maxY: 3.6, minZ: -22.5, maxZ: -21.2, kind: 'block', accent: 'amber' },
+    { id: 'corner-ne-2', minX: 21.7, maxX: 23.0, minY: 0, maxY: 3.6, minZ: -21.2, maxZ: -16.8, kind: 'block', accent: 'amber' },
+    { id: 'corner-sw-1', minX: -23.0, maxX: -17.5, minY: 0, maxY: 3.6, minZ: 21.2, maxZ: 22.5, kind: 'block', accent: 'amber' },
+    { id: 'corner-sw-2', minX: -23.0, maxX: -21.7, minY: 0, maxY: 3.6, minZ: 16.8, maxZ: 21.2, kind: 'block', accent: 'amber' },
+    { id: 'corner-se-1', minX: 17.5, maxX: 23.0, minY: 0, maxY: 3.6, minZ: 21.2, maxZ: 22.5, kind: 'block', accent: 'amber' },
+    { id: 'corner-se-2', minX: 21.7, maxX: 23.0, minY: 0, maxY: 3.6, minZ: 16.8, maxZ: 21.2, kind: 'block', accent: 'amber' },
+
+    { id: 'mid-nw', minX: -12.0, maxX: -10.2, minY: 0, maxY: 6.2, minZ: -12.5, maxZ: -10.7, kind: 'pillar', accent: 'amber' },
+    { id: 'mid-ne', minX: 10.2, maxX: 12.0, minY: 0, maxY: 6.2, minZ: -12.5, maxZ: -10.7, kind: 'pillar', accent: 'amber' },
+    { id: 'mid-sw', minX: -12.0, maxX: -10.2, minY: 0, maxY: 6.2, minZ: 10.7, maxZ: 12.5, kind: 'pillar', accent: 'amber' },
+    { id: 'mid-se', minX: 10.2, maxX: 12.0, minY: 0, maxY: 6.2, minZ: 10.7, maxZ: 12.5, kind: 'pillar', accent: 'amber' },
+  ],
+  ramps: [
+    { id: 'ramp-w-n', minX: -21.5, maxX: -17.5, minZ: -15.0, maxZ: -8.0, lowY: 0, highY: 3.0, axis: 'z', direction: 1 },
+    { id: 'ramp-w-s', minX: -21.5, maxX: -17.5, minZ: 8.0, maxZ: 15.0, lowY: 0, highY: 3.0, axis: 'z', direction: -1 },
+    { id: 'ramp-e-n', minX: 17.5, maxX: 21.5, minZ: -15.0, maxZ: -8.0, lowY: 0, highY: 3.0, axis: 'z', direction: 1 },
+    { id: 'ramp-e-s', minX: 17.5, maxX: 21.5, minZ: 8.0, maxZ: 15.0, lowY: 0, highY: 3.0, axis: 'z', direction: -1 },
+  ],
+  seekerSpawn: { x: 0, y: 0, z: 0 },
+  spawns: [
+    { x: -6.5, y: 0, z: -24.5 },
+    { x: 6.5, y: 0, z: -24.5 },
+    { x: -6.5, y: 0, z: 24.5 },
+    { x: 6.5, y: 0, z: 24.5 },
+    { x: -19.5, y: 3.05, z: 0 },
+    { x: 19.5, y: 3.05, z: 0 },
+    { x: -25.2, y: 0, z: -25.2 },
+    { x: 25.2, y: 0, z: 25.2 },
+  ],
+  lightPoints: [
+    [-19.5, 5.8, 0],
+    [19.5, 5.8, 0],
+    [0, 5.0, -22],
+    [0, 5.0, 22],
+  ],
+};
